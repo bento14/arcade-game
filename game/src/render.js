@@ -1,407 +1,391 @@
-// Ember Harvest — everything the player sees, drawn on one canvas.
-// The playfield is a fixed 1280x720 logical area; the canvas scales to fit
-// the window, so the game looks the same at any window size.
+// All canvas drawing for Ember Harvest. The renderer reads the world and
+// paints it: night sky, the brazier basket, falling embers, the HUD and the
+// title / game-over screens. Nothing here changes the rules.
 
-import { DRONE, FIELD, LIVES, PALETTE } from './config.js';
-import { KIND_EMBER, KIND_GOLDEN, KIND_NOVA, KIND_SHARD } from './world.js';
+import { BASKET_HEIGHT, BASKET_WIDTH, BASKET_Y, GROUND_Y, WORLD_HEIGHT, WORLD_WIDTH } from './world.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_OVER = 'over';
-export const SCREEN_PAUSED = 'paused';
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function drawHeart(ctx, x, y, size, filled) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 16, size / 16);
-  ctx.beginPath();
-  ctx.moveTo(8, 14);
-  ctx.bezierCurveTo(0, 8, 0, 3, 4, 3);
-  ctx.bezierCurveTo(6, 3, 8, 5, 8, 6);
-  ctx.bezierCurveTo(8, 5, 10, 3, 12, 3);
-  ctx.bezierCurveTo(16, 3, 16, 8, 8, 14);
-  ctx.closePath();
-  ctx.fillStyle = filled ? PALETTE.heart : PALETTE.heartEmpty;
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawShardShape(ctx, item) {
-  ctx.save();
-  ctx.translate(item.x + item.size / 2, item.y + item.size / 2);
-  ctx.rotate(item.rot);
-  const s = item.size / 2;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.9, -s * 0.4);
-  ctx.lineTo(-s * 0.2, -s);
-  ctx.lineTo(s * 0.8, -s * 0.5);
-  ctx.lineTo(s, s * 0.5);
-  ctx.lineTo(s * 0.3, s);
-  ctx.lineTo(-s * 0.7, s * 0.6);
-  ctx.closePath();
-  ctx.fillStyle = PALETTE.shard;
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.shardDark;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.4, -s * 0.3);
-  ctx.lineTo(s * 0.3, s * 0.2);
-  ctx.lineTo(-s * 0.1, s * 0.55);
-  ctx.closePath();
-  ctx.fillStyle = PALETTE.shardDark;
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawEmber(ctx, item, t) {
-  const cx = item.x + item.size / 2;
-  const cy = item.y + item.size / 2;
-  const r = item.size / 2;
-  const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, r * 2.1);
-  glow.addColorStop(0, 'rgba(255, 159, 67, 0.55)');
-  glow.addColorStop(1, 'rgba(255, 159, 67, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = PALETTE.ember;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = PALETTE.emberCore;
-  ctx.beginPath();
-  ctx.arc(cx - r * 0.25, cy - r * 0.25, r * 0.45, 0, Math.PI * 2);
-  ctx.fill();
-  // A small flame tongue on top, flickering with time.
-  ctx.fillStyle = 'rgba(255, 230, 109, 0.9)';
-  ctx.beginPath();
-  const flick = Math.sin(t * 9 + item.rot * 6) * r * 0.18;
-  ctx.moveTo(cx - r * 0.4, cy - r * 0.7);
-  ctx.quadraticCurveTo(cx + flick, cy - r * 1.7, cx + r * 0.4, cy - r * 0.7);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawGolden(ctx, item, t) {
-  // A golden ember: bigger, brighter, ringed — the risk is worth 50 points.
-  const cx = item.x + item.size / 2;
-  const cy = item.y + item.size / 2;
-  const r = item.size / 2;
-  const pulse = 1 + Math.sin(t * 7) * 0.1;
-  const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, r * 3);
-  glow.addColorStop(0, 'rgba(255, 243, 176, 0.7)');
-  glow.addColorStop(1, 'rgba(255, 243, 176, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(t * 1.2);
-  ctx.strokeStyle = PALETTE.golden;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.moveTo(Math.cos(a) * r * 1.35 * pulse, Math.sin(a) * r * 1.35 * pulse);
-    ctx.lineTo(Math.cos(a) * r * 1.7 * pulse, Math.sin(a) * r * 1.7 * pulse);
-  }
-  ctx.stroke();
-  ctx.restore();
-  ctx.fillStyle = PALETTE.golden;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = PALETTE.goldenCore;
-  ctx.beginPath();
-  ctx.arc(cx - r * 0.2, cy - r * 0.2, r * 0.5, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawNova(ctx, item, t) {
-  const cx = item.x + item.size / 2;
-  const cy = item.y + item.size / 2;
-  const r = item.size / 2;
-  const pulse = 1 + Math.sin(t * 5) * 0.12;
-  const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, r * 3);
-  glow.addColorStop(0, 'rgba(199, 125, 255, 0.6)');
-  glow.addColorStop(1, 'rgba(199, 125, 255, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(t * 0.8);
-  ctx.fillStyle = PALETTE.nova;
-  for (let i = 0; i < 4; i += 1) {
-    ctx.rotate(Math.PI / 2);
-    ctx.beginPath();
-    ctx.moveTo(0, -r * 1.7 * pulse);
-    ctx.lineTo(r * 0.42, 0);
-    ctx.lineTo(0, r * 1.7 * pulse);
-    ctx.lineTo(-r * 0.42, 0);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
-  ctx.fillStyle = PALETTE.novaCore;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawDrone(ctx, state, t) {
-  const p = state.player;
-  if (p.invulnerable > 0 && Math.floor(t * 12) % 2 === 0) return; // blink while invulnerable
-  const cx = p.x + p.width / 2;
-  const cy = p.y + p.height / 2;
-  const bob = Math.sin(t * 3.2) * 2;
-
-  // Engine glow underneath.
-  const glow = ctx.createRadialGradient(cx, cy + 16, 2, cx, cy + 16, 42);
-  glow.addColorStop(0, 'rgba(127, 231, 255, 0.5)');
-  glow.addColorStop(1, 'rgba(127, 231, 255, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy + 16, 42, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Magnet pulse ring.
-  if (p.pulseTime > 0) {
-    ctx.strokeStyle = 'rgba(127, 231, 255, 0.75)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 260 * (1 - p.pulseTime / 0.6) + 40, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  ctx.save();
-  ctx.translate(cx, cy + bob);
-  // Hull.
-  ctx.fillStyle = PALETTE.droneBody;
-  roundRect(ctx, -p.width / 2, -p.height / 2, p.width, p.height, 12);
-  ctx.fill();
-  ctx.strokeStyle = '#b97f1e';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  // Glass dome.
-  ctx.fillStyle = PALETTE.droneGlass;
-  ctx.beginPath();
-  ctx.arc(0, -4, 13, Math.PI, 0);
-  ctx.closePath();
-  ctx.fill();
-  // Harvest claw.
-  ctx.fillStyle = '#8a5a12';
-  ctx.fillRect(-p.width / 2 + 8, p.height / 2 - 4, 10, 10);
-  ctx.fillRect(p.width / 2 - 18, p.height / 2 - 4, 10, 10);
-  // Thruster flame.
-  ctx.fillStyle = '#ff9f43';
-  const flame = 8 + Math.sin(t * 22) * 4;
-  ctx.beginPath();
-  ctx.moveTo(-10, p.height / 2 + 2);
-  ctx.lineTo(0, p.height / 2 + 2 + flame);
-  ctx.lineTo(10, p.height / 2 + 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawHud(ctx, state) {
-  const p = state.player;
-  ctx.textBaseline = 'alphabetic';
-  // Hull hearts, top left.
-  for (let i = 0; i < LIVES; i += 1) {
-    drawHeart(ctx, 28 + i * 34, 26, 22, i < state.lives);
-  }
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('HULL', 28, 62);
-
-  // Score, top centre.
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 40px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(state.score), FIELD.width / 2, 52);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.fillText('SCORE', FIELD.width / 2, 74);
-  // Combo meter under the score.
-  if (state.combo >= 2) {
-    ctx.fillStyle = PALETTE.accent;
-    ctx.font = '800 18px system-ui, sans-serif';
-    ctx.fillText(`COMBO x${state.multiplier}  ·  ${state.combo} in a row`, FIELD.width / 2, 100);
-  }
-
-  // Wave, top right.
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 30px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText(`WAVE ${state.wave}`, FIELD.width - 28, 48);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.fillText(`caught ${state.caught} · missed ${state.missed}`, FIELD.width - 28, 70);
-
-  // Magnet pulse readiness, bottom left.
-  ctx.textAlign = 'left';
-  const ready = p.pulseCooldown <= 0;
-  ctx.fillStyle = ready ? PALETTE.accent : PALETTE.muted;
-  ctx.font = '700 15px system-ui, sans-serif';
-  ctx.fillText(ready ? 'SPACE — magnet pulse ready' : `magnet pulse ${p.pulseCooldown.toFixed(1)}s`, 28, FIELD.height - 18);
-  if (!ready) {
-    ctx.fillStyle = '#2c3550';
-    roundRect(ctx, 28, FIELD.height - 42, 180, 8, 4);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.accent;
-    roundRect(ctx, 28, FIELD.height - 42, 180 * (1 - p.pulseCooldown / 3), 8, 4);
-    ctx.fill();
-  }
-}
-
-function drawWaveBanner(ctx, state) {
-  if (state.waveFlash <= 0 || state.wave <= 1) return;
-  const alpha = Math.min(1, state.waveFlash);
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = '800 44px system-ui, sans-serif';
-  ctx.fillText(`WAVE ${state.wave}`, FIELD.width / 2, 210);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 19px system-ui, sans-serif';
-  ctx.fillText('Faster fall · more shards', FIELD.width / 2, 244);
-  ctx.restore();
-}
-
-function drawTitle(ctx, state) {
-  ctx.fillStyle = 'rgba(11, 14, 26, 0.55)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.emberCore;
-  ctx.font = '800 84px system-ui, sans-serif';
-  ctx.fillText('EMBER HARVEST', FIELD.width / 2, 250);
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '600 24px system-ui, sans-serif';
-  ctx.fillText('Catch the falling embers. Dodge the meteor shards.', FIELD.width / 2, 300);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '500 20px system-ui, sans-serif';
-  ctx.fillText('Arrows or WASD to fly · mouse to glide · SPACE for a magnet pulse', FIELD.width / 2, 340);
-  ctx.fillText('Golden embers are worth 50. A nova clears every shard on screen.', FIELD.width / 2, 372);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = '800 26px system-ui, sans-serif';
-  ctx.fillText('Press ENTER or click to start', FIELD.width / 2, 440);
-}
-
-function drawOver(ctx, state, best) {
-  ctx.fillStyle = 'rgba(11, 14, 26, 0.72)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.danger;
-  ctx.font = '800 72px system-ui, sans-serif';
-  ctx.fillText('HULL BREACHED', FIELD.width / 2, 250);
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 56px system-ui, sans-serif';
-  ctx.fillText(`FINAL SCORE  ${state.score}`, FIELD.width / 2, 340);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 22px system-ui, sans-serif';
-  ctx.fillText(`Wave ${state.wave}  ·  ${state.caught} embers caught  ·  ${state.goldenCaught} golden  ·  best ${Math.max(best, state.score)}`, FIELD.width / 2, 388);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = '800 26px system-ui, sans-serif';
-  ctx.fillText('Press ENTER or click to fly again', FIELD.width / 2, 452);
-}
-
-function drawPaused(ctx) {
-  ctx.fillStyle = 'rgba(11, 14, 26, 0.6)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 56px system-ui, sans-serif';
-  ctx.fillText('PAUSED', FIELD.width / 2, 350);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 20px system-ui, sans-serif';
-  ctx.fillText('Press P to resume', FIELD.width / 2, 392);
-}
-
-export function makeRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = FIELD.width * dpr;
-  canvas.height = FIELD.height * dpr;
-  ctx.scale(dpr, dpr);
-
-  function draw(state, screen, best, t) {
-    ctx.save();
-    if (state.shake > 0) {
-      ctx.translate((Math.random() - 0.5) * state.shake * 22, (Math.random() - 0.5) * state.shake * 22);
+export class Renderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    // A fixed star field, drawn once per frame from the same points.
+    this.stars = [];
+    let seed = 1234567;
+    const next = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 130; i++) {
+      this.stars.push({
+        x: next() * WORLD_WIDTH,
+        y: next() * 460,
+        r: 0.6 + next() * 1.6,
+        twinkle: next() * Math.PI * 2,
+      });
     }
-    // Sky.
-    const sky = ctx.createLinearGradient(0, 0, 0, FIELD.height);
-    sky.addColorStop(0, PALETTE.skyTop);
-    sky.addColorStop(1, PALETTE.skyBottom);
+  }
+
+  clear() {
+    const ctx = this.ctx;
+    const sky = ctx.createLinearGradient(0, 0, 0, WORLD_HEIGHT);
+    sky.addColorStop(0, '#0b0714');
+    sky.addColorStop(0.55, '#1a0f33');
+    sky.addColorStop(1, '#3a1a2e');
     ctx.fillStyle = sky;
-    ctx.fillRect(-30, -30, FIELD.width + 60, FIELD.height + 60);
-    // Stars.
-    for (const s of state.stars) {
-      const a = 0.35 + 0.35 * Math.sin(t * 1.5 + s.tw);
-      ctx.fillStyle = `rgba(223, 230, 255, ${a.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Floor.
-    ctx.fillStyle = PALETTE.floor;
-    ctx.fillRect(0, FIELD.floorY, FIELD.width, FIELD.height - FIELD.floorY);
-    ctx.fillStyle = PALETTE.floorLine;
-    ctx.fillRect(0, FIELD.floorY, FIELD.width, 3);
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+  }
 
-    // Falling things, embers under shards under the nova.
-    for (const item of state.items) {
-      if (!item.active || item.kind !== KIND_EMBER) continue;
-      drawEmber(ctx, item, t);
-    }
-    for (const item of state.items) {
-      if (!item.active || item.kind !== KIND_GOLDEN) continue;
-      drawGolden(ctx, item, t);
-    }
-    for (const item of state.items) {
-      if (!item.active || item.kind !== KIND_SHARD) continue;
-      drawShardShape(ctx, item);
-    }
-    for (const item of state.items) {
-      if (!item.active || item.kind !== KIND_NOVA) continue;
-      drawNova(ctx, item, t);
-    }
-    // Particles.
-    for (const pt of state.particles) {
-      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
-      ctx.fillStyle = pt.color;
+  drawStars(time) {
+    const ctx = this.ctx;
+    for (const star of this.stars) {
+      const alpha = 0.35 + 0.4 * (0.5 + 0.5 * Math.sin(time * 1.7 + star.twinkle));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#fff7d6';
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+  }
 
-    drawDrone(ctx, state, t);
-    drawHud(ctx, state);
-    drawWaveBanner(ctx, state);
+  drawMoon() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.shadowColor = '#ffe9a8';
+    ctx.shadowBlur = 46;
+    ctx.fillStyle = '#ffe9a8';
+    ctx.beginPath();
+    ctx.arc(1120, 92, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#f2d488';
+    ctx.beginPath();
+    ctx.arc(1106, 82, 8, 0, Math.PI * 2);
+    ctx.arc(1132, 102, 6, 0, Math.PI * 2);
+    ctx.arc(1116, 108, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-    if (screen === SCREEN_TITLE) drawTitle(ctx, state);
-    else if (screen === SCREEN_OVER) drawOver(ctx, state, best);
-    else if (screen === SCREEN_PAUSED) drawPaused(ctx);
+  drawHills() {
+    const ctx = this.ctx;
+    ctx.fillStyle = '#170d2b';
+    ctx.beginPath();
+    ctx.moveTo(0, 640);
+    for (let x = 0; x <= WORLD_WIDTH; x += 40) {
+      ctx.lineTo(x, 610 + Math.sin(x * 0.006) * 22 + Math.sin(x * 0.013 + 2) * 8);
+    }
+    ctx.lineTo(WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.lineTo(0, WORLD_HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+    // The scorched ground line.
+    const ground = ctx.createLinearGradient(0, GROUND_Y, 0, WORLD_HEIGHT);
+    ground.addColorStop(0, '#2a1420');
+    ground.addColorStop(1, '#120a18');
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, GROUND_Y, WORLD_WIDTH, WORLD_HEIGHT - GROUND_Y);
+    ctx.fillStyle = '#ff7a2f';
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(0, GROUND_Y, WORLD_WIDTH, 2);
+    ctx.globalAlpha = 1;
+  }
+
+  drawEmber(ember, time) {
+    const ctx = this.ctx;
+    const flicker = 0.85 + 0.15 * Math.sin(time * 9 + ember.swayPhase * 3);
+    let core;
+    let glow;
+    let radius = ember.radius;
+    if (ember.kind === 'gold') {
+      core = '#ffe066';
+      glow = '#ffb700';
+      radius = ember.radius * (1 + 0.08 * Math.sin(time * 6));
+    } else if (ember.kind === 'nova') {
+      core = '#bff3ff';
+      glow = '#38b6ff';
+    } else {
+      core = '#ffb347';
+      glow = '#ff5e1f';
+    }
+    ctx.save();
+    ctx.shadowColor = glow;
+    ctx.shadowBlur = 22 * flicker;
+    ctx.fillStyle = glow;
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.arc(ember.x, ember.y, radius * 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(ember.x, ember.y, radius * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    if (ember.kind === 'nova') {
+      // A four-point star flare around the nova pickup.
+      ctx.strokeStyle = '#eafcff';
+      ctx.lineWidth = 2;
+      const arm = radius * 1.9;
+      ctx.beginPath();
+      ctx.moveTo(ember.x - arm, ember.y);
+      ctx.lineTo(ember.x + arm, ember.y);
+      ctx.moveTo(ember.x, ember.y - arm);
+      ctx.lineTo(ember.x, ember.y + arm);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // A short tail above each falling ember.
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = glow;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(ember.x, ember.y - radius);
+    ctx.lineTo(ember.x, ember.y - radius - 16 - ember.vy * 0.03);
+    ctx.stroke();
     ctx.restore();
   }
 
-  return { draw };
+  drawBasket(world, time) {
+    const ctx = this.ctx;
+    const x = world.basketX;
+    const top = BASKET_Y;
+    // The brazier: a wide copper bowl with a glowing coal bed.
+    ctx.save();
+    ctx.shadowColor = '#ff7a2f';
+    ctx.shadowBlur = 26;
+    const bowl = ctx.createLinearGradient(x - BASKET_WIDTH / 2, top, x + BASKET_WIDTH / 2, top);
+    bowl.addColorStop(0, '#8a4b1f');
+    bowl.addColorStop(0.5, '#e08a3c');
+    bowl.addColorStop(1, '#8a4b1f');
+    ctx.fillStyle = bowl;
+    ctx.beginPath();
+    ctx.moveTo(x - BASKET_WIDTH / 2, top);
+    ctx.lineTo(x + BASKET_WIDTH / 2, top);
+    ctx.lineTo(x + BASKET_WIDTH / 2 - 14, top + BASKET_HEIGHT);
+    ctx.lineTo(x - BASKET_WIDTH / 2 + 14, top + BASKET_HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    // Coal bed: three pulsing coals inside the bowl.
+    for (let i = -1; i <= 1; i++) {
+      const pulse = 0.75 + 0.25 * Math.sin(time * 5 + i * 1.9);
+      ctx.save();
+      ctx.shadowColor = '#ff5e1f';
+      ctx.shadowBlur = 12 * pulse;
+      ctx.fillStyle = i === 0 ? '#ffd94a' : '#ff8c2f';
+      ctx.beginPath();
+      ctx.arc(x + i * 34, top + 7, 9 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // Rim and handle hints.
+    ctx.fillStyle = '#5c2f12';
+    ctx.fillRect(x - BASKET_WIDTH / 2, top - 3, BASKET_WIDTH, 5);
+    ctx.fillStyle = '#ffd94a';
+    ctx.fillRect(x - BASKET_WIDTH / 2, top - 3, BASKET_WIDTH, 2);
+  }
+
+  drawSparks(world) {
+    const ctx = this.ctx;
+    for (const spark of world.sparks) {
+      ctx.globalAlpha = Math.max(0, spark.life / spark.maxLife);
+      ctx.fillStyle = spark.colour;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, spark.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawFloaters(world) {
+    const ctx = this.ctx;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    for (const floater of world.floaters) {
+      ctx.globalAlpha = Math.max(0, floater.life / floater.maxLife);
+      ctx.fillStyle = floater.colour;
+      ctx.fillText(floater.text, floater.x, floater.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawHeart(x, y, filled) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1.15, 1.15);
+    ctx.beginPath();
+    ctx.moveTo(0, 7);
+    ctx.bezierCurveTo(-11, -3, -6, -11, 0, -5);
+    ctx.bezierCurveTo(6, -11, 11, -3, 0, 7);
+    ctx.closePath();
+    ctx.fillStyle = filled ? '#ff4d6d' : '#3a2333';
+    ctx.fill();
+    if (filled) {
+      ctx.shadowColor = '#ff4d6d';
+      ctx.shadowBlur = 10;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawHud(world) {
+    const ctx = this.ctx;
+    // Hearts, top-left.
+    ctx.fillStyle = 'rgba(10, 6, 18, 0.55)';
+    ctx.fillRect(18, 14, 150, 44);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeRect(18, 14, 150, 44);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('HULL', 30, 32);
+    for (let i = 0; i < 3; i++) {
+      this.drawHeart(96 + i * 26, 36, i < world.hearts);
+    }
+    // Score, top-centre.
+    ctx.fillStyle = 'rgba(10, 6, 18, 0.55)';
+    ctx.fillRect(WORLD_WIDTH / 2 - 130, 14, 260, 44);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeRect(WORLD_WIDTH / 2 - 130, 14, 260, 44);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.fillText(String(world.score), WORLD_WIDTH / 2, 52);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.fillText('SCORE', WORLD_WIDTH / 2, 26);
+    // Combo meter under the score.
+    const comboWidth = 180;
+    const comboX = WORLD_WIDTH / 2 - comboWidth / 2;
+    const comboY = 66;
+    ctx.fillStyle = 'rgba(10, 6, 18, 0.55)';
+    ctx.fillRect(comboX, comboY, comboWidth, 16);
+    const fill = world.multiplier / 5;
+    const comboColour = world.multiplier >= 5 ? '#ffd94a' : world.multiplier >= 3 ? '#ff8c2f' : '#ff5e1f';
+    ctx.fillStyle = comboColour;
+    ctx.fillRect(comboX, comboY, comboWidth * fill, 16);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.strokeRect(comboX, comboY, comboWidth, 16);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.fillText(
+      world.streak > 0 ? `COMBO x${world.multiplier}  (${world.streak})` : 'COMBO x1',
+      WORLD_WIDTH / 2,
+      comboY + 30,
+    );
+    // Wave, top-right.
+    ctx.fillStyle = 'rgba(10, 6, 18, 0.55)';
+    ctx.fillRect(WORLD_WIDTH - 168, 14, 150, 44);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.strokeRect(WORLD_WIDTH - 168, 14, 150, 44);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`WAVE ${world.wave}`, WORLD_WIDTH - 30, 44);
+    // Mute hint, bottom-right.
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.fillText('M: sound', WORLD_WIDTH - 18, WORLD_HEIGHT - 14);
+  }
+
+  drawBanner(world) {
+    if (world.bannerTime <= 0) return;
+    const ctx = this.ctx;
+    const alpha = Math.min(1, world.bannerTime);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ff7a2f';
+    ctx.shadowBlur = 30;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 64px system-ui, sans-serif';
+    ctx.fillText(world.banner, WORLD_WIDTH / 2, 300);
+    ctx.restore();
+  }
+
+  drawTitle(world, time) {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(8, 4, 16, 0.62)';
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    // A few decorative embers drifting behind the title.
+    for (let i = 0; i < 7; i++) {
+      const drift = (time * 24 + i * 97) % 760;
+      const x = 120 + ((i * 173) % 1040);
+      this.drawEmber({ kind: i === 3 ? 'gold' : 'ember', x, y: 700 - drift, radius: 12, swayPhase: i, vy: 60 }, time);
+    }
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ff7a2f';
+    ctx.shadowBlur = 34;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 92px system-ui, sans-serif';
+    ctx.fillText('EMBER HARVEST', WORLD_WIDTH / 2, 250);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffb347';
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.fillText('Catch the falling embers. Mind the golden ones.', WORLD_WIDTH / 2, 306);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '20px system-ui, sans-serif';
+    ctx.fillText('Move: mouse or ← → / A D      •      M: mute sound', WORLD_WIDTH / 2, 372);
+    ctx.fillText('Ember 10 pts  •  Golden 50 pts  •  Nova +100 pts', WORLD_WIDTH / 2, 404);
+    ctx.fillText('Chain catches to raise the combo up to x5. Three misses end the run.', WORLD_WIDTH / 2, 436);
+    const blink = 0.55 + 0.45 * Math.sin(time * 3.2);
+    ctx.globalAlpha = blink;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillText('CLICK OR PRESS ENTER TO START', WORLD_WIDTH / 2, 530);
+    ctx.globalAlpha = 1;
+  }
+
+  drawGameOver(world) {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(8, 4, 16, 0.68)';
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ff2f4d';
+    ctx.shadowBlur = 30;
+    ctx.fillStyle = '#ff4d6d';
+    ctx.font = 'bold 76px system-ui, sans-serif';
+    ctx.fillText('HULL BREACHED', WORLD_WIDTH / 2, 220);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.fillText('The last ember slipped past the brazier.', WORLD_WIDTH / 2, 268);
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 58px system-ui, sans-serif';
+    ctx.fillText(`FINAL SCORE  ${world.score}`, WORLD_WIDTH / 2, 356);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '24px system-ui, sans-serif';
+    ctx.fillText(`Wave reached: ${world.wave}`, WORLD_WIDTH / 2, 414);
+    ctx.fillText(`Embers caught: ${world.caught}   •   Golden caught: ${world.goldenCaught}`, WORLD_WIDTH / 2, 452);
+    ctx.fillText(`Novas caught: ${world.novasCaught}   •   Best combo: x${world.bestMultiplier}`, WORLD_WIDTH / 2, 490);
+    const blink = 0.55 + 0.45 * Math.sin(world.elapsed * 3.2);
+    ctx.globalAlpha = blink;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 28px system-ui, sans-serif';
+    ctx.fillText('PRESS R OR CLICK TO PLAY AGAIN', WORLD_WIDTH / 2, 570);
+    ctx.globalAlpha = 1;
+  }
+
+  draw(world, time) {
+    const ctx = this.ctx;
+    ctx.save();
+    if (world.shakeTime > 0) {
+      const mag = 7 * (world.shakeTime / 0.25);
+      ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    }
+    this.clear();
+    this.drawStars(time);
+    this.drawMoon();
+    this.drawHills();
+    for (const ember of world.embers) this.drawEmber(ember, time);
+    this.drawSparks(world);
+    this.drawFloaters(world);
+    if (world.state !== 'title') this.drawBasket(world, time);
+    this.drawHud(world);
+    this.drawBanner(world);
+    if (world.state === 'title') this.drawTitle(world, time);
+    if (world.state === 'over') this.drawGameOver(world);
+    ctx.restore();
+  }
 }

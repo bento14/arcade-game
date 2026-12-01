@@ -1,110 +1,83 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real
-// rules forward from a fresh world for a fixed number of steps, steered by a
-// simple autopilot, so the frame is what a short game really looks like and
-// the same seed always gives the same frame.
+// Deterministic screenshot scenes for Ember Harvest.
+//
+// ?shot=start&seed=1  — the title screen of a fresh world.
+// ?shot=play&seed=1   — an autopilot plays the real rules for ~26 seconds.
+// ?shot=end&seed=1    — a lazy autopilot drifts until the hull is breached.
+//
+// Every scene is driven by the seeded RNG in world.js, so the same seed
+// always replays the same embers and the same frames. The autopilots steer
+// by writing input.mouseX, exactly as a real mouse would.
 
-import { FIELD, STEP } from './config.js';
-import { EVENT_OVER, KIND_EMBER, KIND_GOLDEN, KIND_SHARD } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks a move: the play scene's
- * pilot looks well ahead and keeps all its lives; the end scene's looks
- * only a moment ahead, so it is caught out once the shards speed up, as a
- * hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.22;
-const SAMPLE = 1 / 30;
-/** The nine ways the drone can move: stay, or one step in each direction. */
-const MOVES = [
-  { x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 },
-  { x: 0, y: -1 }, { x: 0, y: 1 }, { x: -1, y: -1 },
-  { x: -1, y: 1 }, { x: 1, y: -1 }, { x: 1, y: 1 },
-];
-const MARGIN = 14;
-
-/** Would the drone, moving this way for `t` seconds, meet a shard? */
-function hitsShard(state, move, t) {
-  const p = state.player;
-  const x = Math.min(FIELD.width - p.width, Math.max(0, p.x + move.x * 640 * t));
-  const y = Math.min(640, Math.max(520, p.y + move.y * 420 * t));
-  for (const item of state.items) {
-    if (!item.active || item.kind !== KIND_SHARD) continue;
-    const iy = item.y + item.speed * t;
-    const ix = item.x + item.size / 2;
-    const iyC = iy + item.size / 2;
-    if (iyC > y - item.size / 2 && iyC < y + p.height + item.size / 2
-      && ix > x - MARGIN && ix < x + p.width + MARGIN) return true;
-  }
-  return false;
+export function readShotParams() {
+  const params = new URLSearchParams(window.location.search);
+  const shot = params.get('shot');
+  const seed = Number.parseInt(params.get('seed') || '1', 10);
+  return { shot, seed: Number.isFinite(seed) ? seed : 1 };
 }
 
-/** Seconds until `move` runs into a shard; Infinity when it never does. */
-function timeToHit(state, move, horizon) {
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    if (hitsShard(state, move, t)) return t;
-  }
-  return Infinity;
-}
-
-/** The lowest ember below the drone, golden ones first, or null. */
-function lowestEmber(state) {
+// Pick the ember the autopilot should chase: the one closest to the ground
+// wins — a golden ember a little higher up is worth a small detour, but an
+// ember about to land always beats a prize still high in the sky.
+function pickTarget(world) {
   let best = null;
-  for (const item of state.items) {
-    if (!item.active || (item.kind !== KIND_EMBER && item.kind !== KIND_GOLDEN)) continue;
-    if (item.kind === KIND_GOLDEN) {
-      if (best === null || best.kind !== KIND_GOLDEN || item.y > best.y) best = item;
-      continue;
+  let bestScore = -Infinity;
+  for (const ember of world.embers) {
+    const bonus = ember.kind === 'gold' ? 120 : ember.kind === 'nova' ? 80 : 0;
+    const score = ember.y + bonus;
+    if (score > bestScore) {
+      bestScore = score;
+      best = ember;
     }
-    if (best === null || item.y > best.y) best = item;
   }
   return best;
 }
 
-/** Of the safe moves, the one toward the lowest ember; else the safest one. */
-function autopilot(state, horizon) {
-  const p = state.player;
-  const ember = lowestEmber(state);
-  const targetX = ember === null ? FIELD.width / 2 : ember.x + ember.size / 2;
-  const centre = p.x + p.width / 2;
-  const wanted = {
-    x: targetX > centre + 10 ? 1 : targetX < centre - 10 ? -1 : 0,
-    y: 0,
+// A sharp autopilot: it tracks the best ember and gets there fast.
+export function makeSharpAutopilot(world, input) {
+  return () => {
+    const target = pickTarget(world);
+    if (target) input.mouseX = target.x;
+    else input.mouseX = world.basketX;
   };
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (const move of MOVES) {
-    if (move.x === wanted.x && move.y === wanted.y) continue;
-    const time = timeToHit(state, move, horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = move;
-    }
-    if (bestTime === Infinity) break;
-  }
-  return best;
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is
- * start) and return the screen to draw over it.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let i = 0; i < START_SECONDS / STEP; i += 1) world.step(STEP, { x: 0, y: 0, pulse: false, mouseX: null });
-    return { screen: SCREEN_TITLE };
+// A lazy autopilot: it notices a new target only now and then, and it
+// ambles instead of sprinting. Half the time it aims well off the ember, so
+// embers keep slipping past — but not every time, so a lazy run still banks
+// a few catches before the hull is breached.
+export function makeLazyAutopilot(world, input) {
+  let retargetAt = 0;
+  let lazyX = world.basketX;
+  return (now) => {
+    if (now >= retargetAt) {
+      retargetAt = now + 0.9;
+      const target = pickTarget(world);
+      // Half the time it chases a spot well beside the ember; the other half
+      // it aims near it, so some embers still land in the brazier.
+      const offset = world.rng.chance(0.5) ? 160 : 25;
+      const sign = world.rng.chance(0.5) ? 1 : -1;
+      lazyX = target ? target.x + sign * offset : world.basketX;
+    }
+    const diff = lazyX - world.basketX;
+    const step = 260 * (1 / 60);
+    // input.mouseX is a position, so write the stepped position.
+    input.mouseX = world.basketX + (Math.abs(diff) <= step ? diff : Math.sign(diff) * step);
+  };
+}
+
+// Install one shot scene. Returns the per-frame driver (or null for the
+// title scene), and starts the game where the scene needs it.
+export function installShotMode(world, input) {
+  const { shot, seed } = readShotParams();
+  if (shot === 'play') {
+    world.startGame(seed);
+    return { mode: 'play', driver: makeSharpAutopilot(world, input), duration: 26 };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let i = 0; i < limit / STEP; i += 1) {
-    const move = autopilot(world.state, horizon);
-    const events = world.step(STEP, { x: move.x, y: move.y, pulse: false, mouseX: null });
-    if (events & EVENT_OVER) break;
+  if (shot === 'end') {
+    world.startGame(seed);
+    return { mode: 'end', driver: makeLazyAutopilot(world, input), duration: 180 };
   }
-  return { screen: world.state.lives === 0 ? SCREEN_OVER : SCREEN_PLAY };
+  // 'start' and anything else: the title screen of a fresh seeded world.
+  world.reset(seed);
+  return { mode: 'start', driver: null, duration: 0 };
 }

@@ -1,291 +1,260 @@
-// Ember Harvest — the simulation. One fixed step, one seeded generator, no
-// dependence on the display: the same seed and the same inputs always give
-// the same run. The renderer only reads `state`.
+// The game world for Ember Harvest: falling embers, the basket, waves,
+// combo scoring, hearts and the state machine. Rendering lives in render.js;
+// this file only knows the rules.
 
-import { DRONE, EMBER, FIELD, GOLDEN, LIVES, NOVA, POOL_SIZE, SHARD, WAVE } from './config.js';
-import { makeRandom, range } from './random.js';
+import { SeededRandom, liveRandom } from './rng.js';
 
-export const KIND_EMBER = 'ember';
-export const KIND_GOLDEN = 'golden';
-export const KIND_SHARD = 'shard';
-export const KIND_NOVA = 'nova';
+export const WORLD_WIDTH = 1280;
+export const WORLD_HEIGHT = 720;
+export const GROUND_Y = 692;
+export const BASKET_Y = 648;
+export const BASKET_WIDTH = 150;
+export const BASKET_HEIGHT = 26;
+export const MAX_HEARTS = 3;
+export const MAX_MULTIPLIER = 5;
 
-export const EVENT_NONE = 0;
-export const EVENT_OVER = 1;
-export const EVENT_HIT = 2;
-export const EVENT_COLLECT = 4;
-export const EVENT_NOVA = 8;
-export const EVENT_WAVE = 16;
-export const EVENT_GOLDEN = 32;
+const EMBER_POINTS = 10;
+const GOLDEN_POINTS = 50;
+const NOVA_POINTS = 100;
+// Catches needed to finish a wave, growing with the wave number.
+const WAVE_QUOTA_BASE = 12;
+const WAVE_QUOTA_STEP = 3;
+// A miss shakes the screen briefly so the player feels the lost heart.
+const SHAKE_SECONDS = 0.25;
 
-function freshPlayer() {
-  return {
-    x: FIELD.width / 2 - DRONE.width / 2,
-    y: DRONE.maxY,
-    width: DRONE.width,
-    height: DRONE.height,
-    invulnerable: 0,
-    pulseCooldown: 0,
-    pulseTime: 0,
-  };
-}
-
-export function makeWorld(seed) {
-  let rng = makeRandom(seed);
-  const state = {
-    seed,
-    elapsed: 0,
-    score: 0,
-    combo: 0,
-    multiplier: 1,
-    lives: LIVES,
-    wave: 1,
-    waveFlash: 0,
-    player: freshPlayer(),
-    items: [],
-    particles: [],
-    stars: [],
-    emberTimer: 0.4,
-    shardTimer: 1.2,
-    novaTimer: NOVA.interval,
-    shake: 0,
-    flashes: 0,
-    caught: 0,
-    goldenCaught: 0,
-    missed: 0,
-  };
-  for (let i = 0; i < POOL_SIZE; i += 1) {
-    state.items.push({ active: false, kind: KIND_EMBER, x: 0, y: 0, size: 0, speed: 0, vx: 0, spin: 0, rot: 0 });
+export class World {
+  constructor(sounds) {
+    this.sounds = sounds;
+    this.state = 'title'; // 'title' | 'playing' | 'over'
+    this.rng = liveRandom();
+    this.reset();
   }
 
-  function reset(nextSeed) {
-    rng = makeRandom(nextSeed === undefined ? seed : nextSeed);
-    state.seed = nextSeed === undefined ? seed : nextSeed;
-    state.elapsed = 0;
-    state.score = 0;
-    state.combo = 0;
-    state.multiplier = 1;
-    state.lives = LIVES;
-    state.wave = 1;
-    state.waveFlash = 0;
-    state.player = freshPlayer();
-    state.particles = [];
-    state.emberTimer = 0.4;
-    state.shardTimer = 1.2;
-    state.novaTimer = NOVA.interval;
-    state.shake = 0;
-    state.flashes = 0;
-    state.caught = 0;
-    state.goldenCaught = 0;
-    state.missed = 0;
-    for (const item of state.items) item.active = false;
-    state.stars = [];
-    for (let i = 0; i < 90; i += 1) {
-      state.stars.push({
-        x: rng() * FIELD.width,
-        y: rng() * FIELD.height * 0.7,
-        r: 0.6 + rng() * 1.7,
-        tw: rng() * Math.PI * 2,
-      });
-    }
+  reset(seed) {
+    this.rng = seed === undefined ? liveRandom() : new SeededRandom(seed);
+    this.score = 0;
+    this.wave = 1;
+    this.hearts = MAX_HEARTS;
+    this.streak = 0;
+    this.multiplier = 1;
+    this.bestMultiplier = 1;
+    this.caught = 0;
+    this.goldenCaught = 0;
+    this.novasCaught = 0;
+    this.missed = 0;
+    this.caughtThisWave = 0;
+    this.embers = [];
+    this.sparks = [];
+    this.floaters = [];
+    this.basketX = WORLD_WIDTH / 2;
+    this.basketTarget = null; // mouse target, null until the mouse moves
+    this.spawnTimer = 0.6;
+    this.banner = '';
+    this.bannerTime = 0;
+    this.shakeTime = 0;
+    this.elapsed = 0;
+    this.overAt = 0;
+    this.state = 'title';
   }
 
-  function spawn(kind) {
-    for (const item of state.items) {
-      if (item.active) continue;
-      const waveScale = 1 + (state.wave - 1) * 0.09;
-      item.active = true;
-      item.kind = kind;
-      item.rot = 0;
-      item.vx = 0;
-      if (kind === KIND_EMBER) {
-        item.size = range(rng, EMBER.minSize, EMBER.maxSize);
-        item.speed = (EMBER.speed + (state.wave - 1) * EMBER.speedPerWave + range(rng, -EMBER.speedJitter, EMBER.speedJitter)) * waveScale * 0.9;
-        item.spin = range(rng, -1.2, 1.2);
-      } else if (kind === KIND_GOLDEN) {
-        item.size = GOLDEN.size;
-        item.speed = GOLDEN.speed * waveScale;
-        item.spin = range(rng, -1.5, 1.5);
-      } else if (kind === KIND_SHARD) {
-        item.size = range(rng, SHARD.minSize, SHARD.maxSize);
-        item.speed = (SHARD.speed + (state.wave - 1) * SHARD.speedPerWave + range(rng, -SHARD.speedJitter, SHARD.speedJitter)) * waveScale * 0.9;
-        item.spin = range(rng, -2.2, 2.2);
-      } else {
-        item.size = NOVA.size;
-        item.speed = NOVA.speed;
-        item.spin = 0.8;
-      }
-      item.x = range(rng, 20, FIELD.width - 20 - item.size);
-      item.y = -item.size - range(rng, 0, 60);
-      return;
-    }
+  startGame(seed) {
+    this.reset(seed);
+    this.state = 'playing';
+    this.showBanner(`WAVE ${this.wave}`);
+    this.sounds.waveStart();
   }
 
-  function burst(x, y, color, count, speed) {
-    for (let i = 0; i < count; i += 1) {
-      const a = rng() * Math.PI * 2;
-      const v = range(rng, speed * 0.3, speed);
-      state.particles.push({
+  showBanner(text) {
+    this.banner = text;
+    this.bannerTime = 2.2;
+  }
+
+  // Combo multiplier: every 4 catches without a miss raises it, up to x5.
+  comboMultiplier() {
+    return Math.min(MAX_MULTIPLIER, 1 + Math.floor(this.streak / 4));
+  }
+
+  waveQuota() {
+    return WAVE_QUOTA_BASE + (this.wave - 1) * WAVE_QUOTA_STEP;
+  }
+
+  spawnInterval() {
+    return Math.max(0.3, 0.95 - this.wave * 0.07);
+  }
+
+  fallSpeed(kind) {
+    const base = 175 + this.wave * 16 + this.rng.range(0, 70);
+    if (kind === 'gold') return base * 1.45;
+    if (kind === 'nova') return base * 0.8;
+    return base;
+  }
+
+  spawnEmber() {
+    const roll = this.rng.next();
+    let kind = 'ember';
+    if (roll < 0.07) kind = 'gold';
+    else if (roll < 0.1) kind = 'nova';
+    const ember = {
+      kind,
+      x: this.rng.range(50, WORLD_WIDTH - 50),
+      y: -24,
+      vy: this.fallSpeed(kind),
+      swayAmp: this.rng.range(12, 46),
+      swaySpeed: this.rng.range(0.9, 2.1),
+      swayPhase: this.rng.range(0, Math.PI * 2),
+      radius: kind === 'gold' ? 15 : kind === 'nova' ? 17 : 12,
+      born: this.elapsed,
+    };
+    this.embers.push(ember);
+  }
+
+  burst(x, y, colour, count) {
+    for (let i = 0; i < count; i++) {
+      const angle = this.rng.range(0, Math.PI * 2);
+      const speed = this.rng.range(60, 260);
+      this.sparks.push({
         x, y,
-        vx: Math.cos(a) * v,
-        vy: Math.sin(a) * v - 40,
-        life: range(rng, 0.35, 0.7),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 60,
+        life: this.rng.range(0.3, 0.7),
         maxLife: 0.7,
-        color,
-        size: range(rng, 2, 5),
+        colour,
+        size: this.rng.range(2, 5),
       });
     }
-    if (state.particles.length > 220) state.particles.splice(0, state.particles.length - 220);
   }
 
-  function hitDrone(item) {
-    const p = state.player;
-    const cx = item.x + item.size / 2;
-    const cy = item.y + item.size / 2;
-    return cx > p.x - item.size / 2 && cx < p.x + p.width + item.size / 2
-      && cy > p.y - item.size / 2 && cy < p.y + p.height + item.size / 2;
+  floatText(x, y, text, colour) {
+    this.floaters.push({ x, y, text, colour, life: 1.1, maxLife: 1.1 });
   }
 
-  /** Advance one fixed step. `input` is {x, y, pulse, mouseX}; returns an event mask. */
-  function step(dt, input) {
-    let events = EVENT_NONE;
-    const p = state.player;
-    state.elapsed += dt;
-
-    const wave = Math.min(WAVE.max, Math.floor(state.elapsed / WAVE.seconds) + 1);
-    if (wave !== state.wave) {
-      state.wave = wave;
-      state.waveFlash = 2.0;
-      events |= EVENT_WAVE;
+  catchEmber(ember) {
+    this.caught++;
+    this.caughtThisWave++;
+    this.streak++;
+    this.multiplier = this.comboMultiplier();
+    this.bestMultiplier = Math.max(this.bestMultiplier, this.multiplier);
+    let points;
+    let colour = '#ffb347';
+    if (ember.kind === 'gold') {
+      this.goldenCaught++;
+      points = GOLDEN_POINTS * this.multiplier;
+      colour = '#ffd94a';
+      this.sounds.catchGolden();
+    } else if (ember.kind === 'nova') {
+      this.novasCaught++;
+      points = NOVA_POINTS;
+      colour = '#8be9ff';
+      this.sounds.catchNova();
+    } else {
+      points = EMBER_POINTS * this.multiplier;
+      this.sounds.catchEmber();
     }
-    if (state.waveFlash > 0) state.waveFlash -= dt;
-    if (p.invulnerable > 0) p.invulnerable -= dt;
-    if (p.pulseCooldown > 0) p.pulseCooldown -= dt;
-    if (p.pulseTime > 0) p.pulseTime -= dt;
-    if (state.shake > 0) state.shake -= dt;
+    this.score += points;
+    this.burst(ember.x, BASKET_Y, colour, ember.kind === 'ember' ? 10 : 18);
+    this.floatText(ember.x, BASKET_Y - 30, `+${points}`, colour);
+    if (this.caughtThisWave >= this.waveQuota()) this.advanceWave();
+  }
 
-    // Steering: keys win; otherwise glide toward the pointer.
-    let mx = input.x;
-    let my = input.y;
-    if (mx === 0 && input.mouseX !== null && input.mouseX !== undefined) {
-      const centre = p.x + p.width / 2;
-      mx = input.mouseX > centre + 6 ? 1 : input.mouseX < centre - 6 ? -1 : 0;
-    }
-    p.x = Math.min(FIELD.width - p.width, Math.max(0, p.x + mx * DRONE.speedX * dt));
-    p.y = Math.min(DRONE.maxY, Math.max(DRONE.minY, p.y + my * DRONE.speedY * dt));
+  advanceWave() {
+    this.wave++;
+    this.caughtThisWave = 0;
+    // Clear the sky between waves so the next wave starts clean.
+    this.embers = [];
+    this.showBanner(`WAVE ${this.wave}`);
+    this.sounds.waveStart();
+  }
 
-    if (input.pulse && p.pulseCooldown <= 0) {
-      p.pulseTime = DRONE.pulseTime;
-      p.pulseCooldown = DRONE.pulseCooldown;
-      state.flashes = 0.25;
+  missEmber(ember) {
+    this.missed++;
+    this.streak = 0;
+    this.multiplier = 1;
+    this.hearts--;
+    this.shakeTime = SHAKE_SECONDS;
+    this.sounds.missEmber();
+    this.floatText(ember.x, GROUND_Y - 24, 'MISS', '#ff6b6b');
+    if (this.hearts <= 0) {
+      this.hearts = 0;
+      this.state = 'over';
+      this.overAt = this.elapsed;
+      this.sounds.gameOver();
     }
-    if (state.flashes > 0) state.flashes -= dt;
+  }
 
-    // Spawning.
-    state.emberTimer -= dt;
-    if (state.emberTimer <= 0) {
-      // A small chance the falling ember is golden: worth 50, falls fast.
-      spawn(rng() < GOLDEN.chance ? KIND_GOLDEN : KIND_EMBER);
-      const gap = Math.max(EMBER.minInterval, EMBER.interval * Math.pow(EMBER.intervalScale, state.wave - 1));
-      state.emberTimer = gap * range(rng, 0.75, 1.25);
+  // Move the basket: the mouse sets a target, the keys nudge it directly.
+  moveBasket(dt, input) {
+    const speed = 620;
+    if (input.leftHeld) {
+      this.basketX -= speed * dt;
+      this.basketTarget = null;
     }
-    state.shardTimer -= dt;
-    if (state.shardTimer <= 0) {
-      spawn(KIND_SHARD);
-      const gap = Math.max(SHARD.minInterval, SHARD.interval * Math.pow(SHARD.intervalScale, state.wave - 1));
-      state.shardTimer = gap * range(rng, 0.8, 1.2);
+    if (input.rightHeld) {
+      this.basketX += speed * dt;
+      this.basketTarget = null;
     }
-    state.novaTimer -= dt;
-    if (state.novaTimer <= 0) {
-      spawn(KIND_NOVA);
-      state.novaTimer = NOVA.interval;
+    if (input.mouseX !== null && !input.leftHeld && !input.rightHeld) {
+      this.basketTarget = input.mouseX;
+    }
+    if (this.basketTarget !== null) {
+      const diff = this.basketTarget - this.basketX;
+      const step = 1400 * dt;
+      this.basketX += Math.abs(diff) <= step ? diff : Math.sign(diff) * step;
+    }
+    const half = BASKET_WIDTH / 2;
+    this.basketX = Math.max(half, Math.min(WORLD_WIDTH - half, this.basketX));
+  }
+
+  // One simulation step. Returns nothing; the renderer reads the fields.
+  update(dt, input) {
+    this.elapsed += dt;
+    if (this.bannerTime > 0) this.bannerTime -= dt;
+    if (this.shakeTime > 0) this.shakeTime -= dt;
+
+    for (const spark of this.sparks) {
+      spark.x += spark.vx * dt;
+      spark.y += spark.vy * dt;
+      spark.vy += 320 * dt;
+      spark.life -= dt;
+    }
+    this.sparks = this.sparks.filter((s) => s.life > 0);
+    for (const floater of this.floaters) {
+      floater.y -= 42 * dt;
+      floater.life -= dt;
+    }
+    this.floaters = this.floaters.filter((f) => f.life > 0);
+
+    if (this.state !== 'playing') return;
+
+    this.moveBasket(dt, input);
+
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      this.spawnEmber();
+      this.spawnTimer = this.spawnInterval();
+      // Later waves sometimes drop two at once.
+      if (this.wave >= 3 && this.rng.chance(0.35)) this.spawnEmber();
     }
 
-    // Falling things.
-    for (const item of state.items) {
-      if (!item.active) continue;
-      item.rot += item.spin * dt;
-      if (p.pulseTime > 0 && (item.kind === KIND_EMBER || item.kind === KIND_GOLDEN)) {
-        const dx = p.x + p.width / 2 - (item.x + item.size / 2);
-        const dy = p.y - (item.y + item.size / 2);
-        const d = Math.hypot(dx, dy);
-        if (d < DRONE.pulseRadius && d > 1) {
-          item.x += (dx / d) * 430 * dt;
-          item.y += (dy / d) * 430 * dt;
-        }
-      }
-      item.x += item.vx * dt;
-      item.y += item.speed * dt;
-
-      if (hitDrone(item)) {
-        item.active = false;
-        if (item.kind === KIND_EMBER) {
-          state.caught += 1;
-          state.combo += 1;
-          state.multiplier = Math.min(EMBER.maxMultiplier, 1 + Math.floor(state.combo / EMBER.comboStep));
-          state.score += EMBER.points * state.multiplier;
-          burst(item.x + item.size / 2, item.y + item.size / 2, '#ffe66d', 10, 160);
-          events |= EVENT_COLLECT;
-        } else if (item.kind === KIND_GOLDEN) {
-          state.caught += 1;
-          state.goldenCaught += 1;
-          state.combo += 1;
-          state.multiplier = Math.min(EMBER.maxMultiplier, 1 + Math.floor(state.combo / EMBER.comboStep));
-          state.score += GOLDEN.points * state.multiplier;
-          burst(item.x + item.size / 2, item.y + item.size / 2, '#fff3b0', 22, 260);
-          events |= EVENT_COLLECT | EVENT_GOLDEN;
-        } else if (item.kind === KIND_NOVA) {
-          state.score += NOVA.clearPoints;
-          for (const other of state.items) {
-            if (other.active && other.kind === KIND_SHARD) {
-              burst(other.x + other.size / 2, other.y + other.size / 2, '#c77dff', 6, 200);
-              other.active = false;
-            }
-          }
-          burst(item.x + item.size / 2, item.y + item.size / 2, '#f1e4ff', 22, 260);
-          events |= EVENT_NOVA;
-        } else if (p.invulnerable <= 0) {
-          state.lives -= 1;
-          state.combo = 0;
-          state.multiplier = 1;
-          p.invulnerable = DRONE.invulnerable;
-          state.shake = 0.45;
-          burst(p.x + p.width / 2, p.y + p.height / 2, '#ff5d73', 18, 240);
-          events |= EVENT_HIT;
-          if (state.lives <= 0) events |= EVENT_OVER;
-        } else {
-          // A shard through an invulnerable drone still bursts, harmlessly.
-          burst(item.x + item.size / 2, item.y + item.size / 2, '#b8c0d8', 6, 140);
-        }
+    const left = this.basketX - BASKET_WIDTH / 2;
+    const right = this.basketX + BASKET_WIDTH / 2;
+    const survivors = [];
+    for (const ember of this.embers) {
+      ember.y += ember.vy * dt;
+      ember.x += Math.sin(this.elapsed * ember.swaySpeed + ember.swayPhase) * ember.swayAmp * dt;
+      const caught = ember.y >= BASKET_Y - 8 && ember.y <= BASKET_Y + BASKET_HEIGHT
+        && ember.x >= left - ember.radius && ember.x <= right + ember.radius;
+      if (caught) {
+        this.catchEmber(ember);
+        if (this.state !== 'playing') break;
         continue;
       }
-
-      if (item.y > FIELD.floorY + 30) {
-        item.active = false;
-        if (item.kind === KIND_EMBER || item.kind === KIND_GOLDEN) {
-          state.missed += 1;
-          state.combo = 0;
-          state.multiplier = 1;
-        }
-      }
-    }
-
-    // Particles.
-    for (let i = state.particles.length - 1; i >= 0; i -= 1) {
-      const pt = state.particles[i];
-      pt.life -= dt;
-      if (pt.life <= 0) {
-        state.particles.splice(i, 1);
+      if (ember.y >= GROUND_Y) {
+        this.missEmber(ember);
+        if (this.state !== 'playing') break;
         continue;
       }
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vy += 260 * dt;
+      survivors.push(ember);
     }
-
-    return events;
+    this.embers = survivors;
   }
-
-  reset(seed);
-  return { state, reset, step };
 }

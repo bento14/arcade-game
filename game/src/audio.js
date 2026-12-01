@@ -1,69 +1,83 @@
-// Tiny synthesised sound effects through WebAudio: no audio files to ship.
-// The context is created on the first user gesture only, so a headless
-// screenshot run stays silent and never blocks.
+// Sound effects for Ember Harvest, made entirely with WebAudio oscillators.
+// No audio files are loaded; every beep is synthesised at the moment it plays.
 
-export function makeAudio() {
-  let ctx = null;
-  let muted = false;
+export class SoundBank {
+  constructor() {
+    this.context = null;
+    this.muted = false;
+    this.master = null;
+  }
 
-  function ensure() {
-    if (ctx !== null) return ctx;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      ctx = new AC();
-    } catch (e) {
-      ctx = null;
+  // The AudioContext is created lazily on the first user gesture, so the
+  // browser never blocks it for autoplay. Shot scenes never gesture, so
+  // they simply stay silent.
+  ensureContext() {
+    if (this.context) return;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return;
+    this.context = new Ctor();
+    this.master = this.context.createGain();
+    this.master.gain.value = 0.22;
+    this.master.connect(this.context.destination);
+  }
+
+  unlock() {
+    this.ensureContext();
+    if (this.context && this.context.state === 'suspended') {
+      this.context.resume().catch(() => {});
     }
-    return ctx;
   }
 
-  /** A short blip: a sine that slides from `from` Hz to `to` Hz. */
-  function blip(from, to, seconds, gainValue, when = 0) {
-    if (muted) return;
-    const ac = ensure();
-    if (!ac || ac.state === 'suspended') return;
-    const t0 = ac.currentTime + when;
-    const osc = ac.createOscillator();
-    const gain = ac.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(from, t0);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(1, to), t0 + seconds);
-    gain.gain.setValueAtTime(gainValue, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + seconds);
+  toggleMute() {
+    this.muted = !this.muted;
+    return this.muted;
+  }
+
+  // One oscillator blip: a frequency that slides to a second one.
+  blip(freqFrom, freqTo, seconds, kind, when = 0) {
+    if (this.muted || !this.context || !this.master) return;
+    const now = this.context.currentTime + when;
+    const osc = this.context.createOscillator();
+    const gain = this.context.createGain();
+    osc.type = kind;
+    osc.frequency.setValueAtTime(freqFrom, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, freqTo), now + seconds);
+    gain.gain.setValueAtTime(0.9, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
     osc.connect(gain);
-    gain.connect(ac.destination);
-    osc.start(t0);
-    osc.stop(t0 + seconds + 0.02);
+    gain.connect(this.master);
+    osc.start(now);
+    osc.stop(now + seconds + 0.02);
   }
 
-  return {
-    unlock() { ensure(); },
-    toggleMute() { muted = !muted; return muted; },
-    get muted() { return muted; },
-    collect(combo) {
-      const base = 520 + Math.min(combo, 24) * 18;
-      blip(base, base * 1.6, 0.09, 0.12);
-    },
-    golden() {
-      blip(880, 1760, 0.22, 0.16);
-      blip(1320, 2340, 0.22, 0.08, 0.06);
-    },
-    nova() {
-      blip(320, 1240, 0.28, 0.14);
-      blip(640, 1860, 0.28, 0.08, 0.07);
-    },
-    hit() {
-      blip(180, 55, 0.3, 0.2);
-    },
-    wave() {
-      blip(440, 660, 0.12, 0.1);
-      blip(660, 880, 0.12, 0.1, 0.1);
-    },
-    over() {
-      blip(392, 392, 0.18, 0.12);
-      blip(311, 311, 0.18, 0.12, 0.16);
-      blip(233, 220, 0.34, 0.12, 0.32);
-    },
-  };
+  catchEmber() {
+    this.blip(660, 990, 0.12, 'sine');
+  }
+
+  catchGolden() {
+    this.blip(880, 1320, 0.14, 'triangle');
+    this.blip(1320, 1760, 0.18, 'sine', 0.07);
+  }
+
+  catchNova() {
+    this.blip(523, 784, 0.12, 'triangle');
+    this.blip(784, 1046, 0.12, 'triangle', 0.09);
+    this.blip(1046, 1568, 0.2, 'sine', 0.18);
+  }
+
+  missEmber() {
+    this.blip(220, 110, 0.28, 'sawtooth');
+  }
+
+  waveStart() {
+    this.blip(392, 392, 0.1, 'square');
+    this.blip(523, 523, 0.1, 'square', 0.11);
+    this.blip(659, 659, 0.16, 'square', 0.22);
+  }
+
+  gameOver() {
+    this.blip(392, 392, 0.18, 'triangle');
+    this.blip(311, 311, 0.18, 'triangle', 0.2);
+    this.blip(233, 116, 0.5, 'triangle', 0.4);
+  }
 }

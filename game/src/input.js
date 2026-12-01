@@ -1,76 +1,65 @@
-// Keyboard, mouse and touch input, read as one small state object.
-// Arrow keys or WASD steer the drone; Space fires the magnet pulse;
-// Enter or a click starts and restarts; P pauses; M mutes.
+// Keyboard and mouse input for Ember Harvest.
+//
+// The basket follows the mouse, and the arrow keys (or A / D) nudge it. The
+// class only records what happened; the world decides what each press means
+// (start, restart, mute), so the same input works on the title screen, in
+// play and on the game-over screen.
 
-const KEYS = {
-  ArrowLeft: 'left', KeyA: 'left',
-  ArrowRight: 'right', KeyD: 'right',
-  ArrowUp: 'up', KeyW: 'up',
-  ArrowDown: 'down', KeyS: 'down',
-  Space: 'pulse',
-  Enter: 'confirm',
-  KeyP: 'pause',
-  KeyM: 'mute',
-};
+export class Input {
+  constructor(canvas) {
+    this.canvas = canvas;
+    // Basket target in canvas pixels, or null until the mouse has moved.
+    this.mouseX = null;
+    this.leftHeld = false;
+    this.rightHeld = false;
+    // Edge-triggered presses, consumed once per frame by the world.
+    this.pressed = new Set();
+    this.clicked = false;
 
-export function makeInput(canvas) {
-  const held = new Set();
-  const pressed = new Set();
-  let mouseX = null;
-  let mouseDown = false;
-
-  function onKeyDown(event) {
-    const name = KEYS[event.code];
-    if (!name) return;
-    event.preventDefault();
-    if (!held.has(name)) pressed.add(name);
-    held.add(name);
-  }
-  function onKeyUp(event) {
-    const name = KEYS[event.code];
-    if (name) held.delete(name);
-  }
-  function onPointerMove(event) {
-    const rect = canvas.getBoundingClientRect();
-    mouseX = ((event.clientX - rect.left) / rect.width) * 1280;
-  }
-  function onPointerDown(event) {
-    const rect = canvas.getBoundingClientRect();
-    mouseX = ((event.clientX - rect.left) / rect.width) * 1280;
-    mouseDown = true;
-    pressed.add('confirm');
-  }
-  function onPointerUp() {
-    mouseDown = false;
-  }
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerdown', onPointerDown);
-  window.addEventListener('pointerup', onPointerUp);
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-
-  /** The steering for this frame: -1, 0 or 1 on each axis, plus one-shot flags. */
-  function read() {
-    let x = 0;
-    if (held.has('left')) x -= 1;
-    if (held.has('right')) x += 1;
-    let y = 0;
-    if (held.has('up')) y -= 1;
-    if (held.has('down')) y += 1;
-    const out = {
-      x, y,
-      pulse: pressed.has('pulse'),
-      confirm: pressed.has('confirm'),
-      pause: pressed.has('pause'),
-      mute: pressed.has('mute'),
-      mouseX,
-      mouseDown,
-    };
-    pressed.clear();
-    return out;
+    window.addEventListener('keydown', (event) => {
+      if (event.repeat) return;
+      this.pressed.add(event.code);
+      if (event.code === 'ArrowLeft' || event.code === 'KeyA') this.leftHeld = true;
+      if (event.code === 'ArrowRight' || event.code === 'KeyD') this.rightHeld = true;
+      if (event.code === 'ArrowLeft' || event.code === 'ArrowRight' || event.code === 'Space') {
+        event.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (event) => {
+      if (event.code === 'ArrowLeft' || event.code === 'KeyA') this.leftHeld = false;
+      if (event.code === 'ArrowRight' || event.code === 'KeyD') this.rightHeld = false;
+    });
+    canvas.addEventListener('mousemove', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      const scale = canvas.width / rect.width;
+      this.mouseX = (event.clientX - rect.left) * scale;
+    });
+    canvas.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const scale = canvas.width / rect.width;
+      this.mouseX = (event.clientX - rect.left) * scale;
+      this.clicked = true;
+    });
+    window.addEventListener('blur', () => {
+      this.leftHeld = false;
+      this.rightHeld = false;
+    });
   }
 
-  return { read };
+  // True once if the key was pressed since the last frame.
+  wasPressed(code) {
+    return this.pressed.has(code);
+  }
+
+  // True once if the canvas was clicked since the last frame.
+  wasClicked() {
+    return this.clicked;
+  }
+
+  // Clear the edge-triggered presses at the end of each frame.
+  endFrame() {
+    this.pressed.clear();
+    this.clicked = false;
+  }
 }

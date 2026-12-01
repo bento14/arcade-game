@@ -1,100 +1,69 @@
-// Ember Harvest — entry point. Owns the screens (title, play, paused, over),
-// the fixed-step loop, the screenshot scenes and the sound triggers.
-// The simulation itself lives in world.js; this file only drives it.
+// Boot and main loop for Ember Harvest.
+//
+// The loop runs on a fixed 1/60 s step, so a seeded shot scene replays
+// exactly the same frames every time. Input, the world, the renderer and the
+// shot driver are wired together here and nowhere else.
 
-import { FIELD, STEP } from './config.js';
-import { makeInput } from './input.js';
-import { makeAudio } from './audio.js';
-import { EVENT_COLLECT, EVENT_GOLDEN, EVENT_HIT, EVENT_NOVA, EVENT_OVER, EVENT_WAVE, makeWorld } from './world.js';
-import { SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, makeRenderer } from './render.js';
-import { stageShot } from './shots.js';
+import { Input } from './input.js';
+import { SoundBank } from './audio.js';
+import { World } from './world.js';
+import { Renderer } from './render.js';
+import { installShotMode } from './shots.js';
 
 const canvas = document.getElementById('game');
-const statusEl = document.getElementById('status');
-const params = new URLSearchParams(window.location.search);
-const seed = Number.parseInt(params.get('seed') || '1', 10) || 1;
-const shot = params.get('shot');
+const input = new Input(canvas);
+const sounds = new SoundBank();
+const world = new World(sounds);
+const renderer = new Renderer(canvas);
+const shot = installShotMode(world, input);
 
-const input = makeInput(canvas);
-const audio = makeAudio();
-const world = makeWorld(seed);
-const renderer = makeRenderer(canvas);
+// Exposed for the screenshot driver: it polls window.__emberState until the
+// game-over screen appears.
+window.__emberState = world.state;
+window.__emberWorld = world;
 
-let screen = SCREEN_TITLE;
-let best = 0;
-let last = performance.now();
-let acc = 0;
-let time = 0;
+const STEP = 1 / 60;
+let accumulator = 0;
+let lastTime = performance.now();
 
-function announce(text) {
-  if (statusEl) statusEl.textContent = text;
-}
-
-function startRun() {
-  world.reset(seed);
-  screen = SCREEN_PLAY;
-  announce('Ember Harvest started. Catch embers, dodge shards.');
-}
-
-function endRun() {
-  screen = SCREEN_OVER;
-  best = Math.max(best, world.state.score);
-  audio.over();
-  announce(`Game over. Final score ${world.state.score}.`);
+function handleKeys() {
+  if (input.wasPressed('KeyM')) {
+    sounds.toggleMute();
+  }
+  if (world.state === 'title') {
+    if (input.wasPressed('Enter') || input.wasPressed('Space') || input.wasClicked()) {
+      sounds.unlock();
+      world.startGame();
+    }
+  } else if (world.state === 'over') {
+    if (input.wasPressed('KeyR') || input.wasPressed('Enter') || input.wasClicked()) {
+      sounds.unlock();
+      world.startGame();
+    }
+  } else if (input.wasClicked()) {
+    sounds.unlock();
+  }
 }
 
 function frame(now) {
-  const dt = Math.min(0.25, (now - last) / 1000);
-  last = now;
-  acc += dt;
-  const keys = input.read();
-  if (keys.mute) audio.toggleMute();
-  if (keys.pause && screen === SCREEN_PLAY) {
-    screen = SCREEN_PAUSED;
-    announce('Paused.');
-  } else if (keys.pause && screen === SCREEN_PAUSED) {
-    screen = SCREEN_PLAY;
-  }
+  const elapsedMs = Math.min(250, now - lastTime);
+  lastTime = now;
+  accumulator += elapsedMs / 1000;
 
-  if (screen === SCREEN_TITLE && keys.confirm) {
-    audio.unlock();
-    startRun();
-  } else if (screen === SCREEN_OVER && keys.confirm) {
-    audio.unlock();
-    startRun();
-  } else if (screen === SCREEN_PLAY) {
-    while (acc >= STEP) {
-      acc -= STEP;
-      time += STEP;
-      const events = world.step(STEP, {
-        x: keys.x, y: keys.y, pulse: keys.pulse, mouseX: keys.mouseX,
-      });
-      if (events & EVENT_COLLECT) audio.collect(world.state.combo);
-      if (events & EVENT_GOLDEN) audio.golden();
-      if (events & EVENT_NOVA) audio.nova();
-      if (events & EVENT_HIT) audio.hit();
-      if (events & EVENT_WAVE) audio.wave();
-      if (events & EVENT_OVER) {
-        endRun();
-        break;
-      }
-      // One frame's keys steer every step of it; the pulse fires once.
-      keys.pulse = false;
-    }
+  let steps = 0;
+  while (accumulator >= STEP && steps < 5) {
+    if (shot.driver) shot.driver(world.elapsed);
+    handleKeys();
+    world.update(STEP, input);
+    input.endFrame();
+    accumulator -= STEP;
+    steps++;
   }
-  renderer.draw(world.state, screen, best, time);
+  if (steps === 5) accumulator = 0;
+
+  window.__emberState = world.state;
+  renderer.draw(world, now / 1000);
   requestAnimationFrame(frame);
 }
 
-if (shot) {
-  // A staged screenshot: no loop, no input, the same seed every time.
-  const staged = stageShot(shot, world);
-  screen = staged.screen;
-  time = 0;
-  renderer.draw(world.state, screen, world.state.score, 0);
-  document.title = `Ember Harvest — ${shot}`;
-} else {
-  world.reset(seed);
-  announce('Ember Harvest. Press Enter or click to start.');
-  requestAnimationFrame(frame);
-}
+requestAnimationFrame(frame);

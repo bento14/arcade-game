@@ -1,47 +1,87 @@
-// Ember Harvest — the entrypoint for make.fun (Node 22, standard library only).
+// Ember Harvest — the make.fun entrypoint (Node 22, standard library only).
 //
-// It copies this repository's game/ and screenshots/ beside it to the output
-// directory and writes /output/dossier.json with the vendored make.fun
-// library, exactly as the kit's starter does. Outside the grader's container,
-// MAKEFUN_OUTPUT_DIR stands in for /output:
+// The grader wants a staged copy of the entry plus a dossier describing
+// it. This script does the staging: it copies game/ and the pre-rendered
+// screenshots/ into the output directory, then asks the vendored make.fun
+// library to assemble dossier.json from whatever landed there. Inside the
+// grader's container the output lives at /output; on a dev machine,
+// MAKEFUN_OUTPUT_DIR points at a local stand-in instead:
 //
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+//   mkdir -p out; MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  buildDossier,
+  DossierError,
+  type DossierCaps,
+} from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// The folder holding this file, and the folder the staged entry goes to.
+const entryRoot = import.meta.dirname;
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+// The scorer's own budgets, exactly as the kit states them. The text
+// budget shapes how many dossier bytes the scorer accepts; the rest
+// reject an entry the scorer would reject outright: no more than four
+// screenshots, none bigger than 256 KiB; no more than 993 files under
+// game/, totalling no more than 48 MiB; no game/ path longer than a
+// thousand bytes.
+const TEXT_BUDGET_BYTES = 163840;
+const MAX_SCREENSHOTS = 4;
+const MAX_SHOT_BYTES = 262144;
+const MAX_GAME_FILES = 993;
+const MAX_GAME_BYTES = 50331648;
+const MAX_GAME_PATH_BYTES = 1000;
+
+function scorerCaps(): DossierCaps {
+  return {
+    text_max_bytes: TEXT_BUDGET_BYTES,
+    screenshots: { max: MAX_SCREENSHOTS, max_bytes: MAX_SHOT_BYTES },
+    game_max_files: MAX_GAME_FILES,
+    game_max_bytes: MAX_GAME_BYTES,
+    game_path_max_bytes: MAX_GAME_PATH_BYTES,
+  };
 }
 
-// The scorer's own caps: only text_max_bytes shapes the bytes; the others
-// refuse an entry the scorer would refuse (more than 4 screenshots or one
-// over 256 KiB; more than 993 files in game/ or 48 MiB of game files in all,
-// or a path under game/ over 1000 bytes).
-const caps: DossierCaps = {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
-  game_max_files: 993,
-  game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
-};
+// Copy one directory tree into the output folder, creating the target
+// first so the copy always has somewhere to land.
+function stageTree(sourceDir: string, targetDir: string): void {
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.cpSync(sourceDir, targetDir, { recursive: true });
+}
 
-try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log(`Ember Harvest: dossier written to ${join(out, 'dossier.json')}`);
-} catch (err) {
-  if (err instanceof DossierError) {
-    console.error(`main.ts: no dossier.json written: ${err.message}`);
-    process.exitCode = 1;
-  } else {
-    throw err;
+// Lay out the entry: the game itself, then the screenshots if this
+// checkout has any (the screenshots folder is always created, even
+// when there is nothing to put in it yet).
+function stageEntry(): void {
+  fs.mkdirSync(outputDir, { recursive: true });
+  stageTree(path.join(entryRoot, 'game'), path.join(outputDir, 'game'));
+  const shotsOut = path.join(outputDir, 'screenshots');
+  fs.mkdirSync(shotsOut, { recursive: true });
+  const shotsIn = path.join(entryRoot, 'screenshots');
+  if (fs.existsSync(shotsIn)) {
+    fs.cpSync(shotsIn, shotsOut, { recursive: true });
   }
 }
+
+// Build the dossier from the staged files and write it next to them.
+// A DossierError means the entry itself is invalid, so report it and
+// fail the run; any other error is a real bug and should crash loudly.
+function writeDossier(): void {
+  const dossierPath = path.join(outputDir, 'dossier.json');
+  try {
+    const dossier = buildDossier(outputDir, scorerCaps());
+    fs.writeFileSync(dossierPath, dossier);
+    console.log(`Ember Harvest: dossier written to ${dossierPath}`);
+  } catch (error) {
+    if (error instanceof DossierError) {
+      console.error(`main.ts: could not write a dossier: ${error.message}`);
+      process.exit(1);
+    }
+    throw error;
+  }
+}
+
+stageEntry();
+writeDossier();

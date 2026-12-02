@@ -1,12 +1,21 @@
 // Deterministic screenshot scenes for Ember Harvest.
 //
 // ?shot=start&seed=1  — the title screen of a fresh world.
-// ?shot=play&seed=1   — an autopilot plays the real rules for ~26 seconds.
-// ?shot=end&seed=1    — a lazy autopilot drifts until the hull is breached.
+// ?shot=play&seed=1   — a sharp autopilot plays the real rules; the
+//                        screenshot driver waits for a FEVER moment.
+// ?shot=storm&seed=7  — the same autopilot, deeper in: the driver waits
+//                        for a late wave, when the sky is at its busiest.
+// ?shot=end&seed=1    — a sharp autopilot banks a real score for ~45 s,
+//                        then parks the brazier at the edge until the hull
+//                        is breached, so the game-over screen shows a run
+//                        that actually happened.
 //
 // Every scene is driven by the seeded RNG in world.js, so the same seed
 // always replays the same embers and the same frames. The autopilots steer
-// by writing input.mouseX, exactly as a real mouse would.
+// by writing input.mouseX, exactly as a real mouse would, and dash by
+// calling world.tryDash() when the target is far away.
+
+import { GROUND_Y } from './world.js';
 
 export function readShotParams() {
   const params = new URLSearchParams(window.location.search);
@@ -15,53 +24,48 @@ export function readShotParams() {
   return { shot, seed: Number.isFinite(seed) ? seed : 1 };
 }
 
-// Pick the ember the autopilot should chase: the one closest to the ground
+// Pick the ember the autopilot should chase: the one that lands soonest
 // wins — a golden ember a little higher up is worth a small detour, but an
-// ember about to land always beats a prize still high in the sky.
-function pickTarget(world) {
+// ember about to land always beats a prize still high in the sky. Bombs are
+// never a target: the pilot lets them fall.
+function landTime(world, ember) {
+  const slow = world.slowTime > 0 ? 0.5 : 1;
+  return (GROUND_Y - ember.y) / Math.max(1, ember.vy * slow);
+}
+
+function pickTarget(world, current) {
   let best = null;
-  let bestScore = -Infinity;
+  let bestTime = Infinity;
   for (const ember of world.embers) {
-    const bonus = ember.kind === 'gold' ? 120 : ember.kind === 'nova' ? 80 : 0;
-    const score = ember.y + bonus;
-    if (score > bestScore) {
-      bestScore = score;
+    if (ember.kind === 'bomb') continue;
+    const bonus = ember.kind === 'gold' ? 0.35 : ember.kind === 'nova' ? 0.25 : ember.kind === 'heart' ? 0.2 : 0;
+    const t = landTime(world, ember) - bonus;
+    if (t < bestTime) {
+      bestTime = t;
       best = ember;
     }
+  }
+  // Stick with the current target unless the new one lands clearly sooner:
+  // flapping between two embers saves neither.
+  if (current && world.embers.includes(current) && best && best !== current) {
+    if (landTime(world, best) > landTime(world, current) - 0.35) return current;
   }
   return best;
 }
 
-// A sharp autopilot: it tracks the best ember and gets there fast.
+// A sharp autopilot: it tracks the best ember, dashes for far ones, and
+// gets there fast.
 export function makeSharpAutopilot(world, input) {
+  let current = null;
   return () => {
-    const target = pickTarget(world);
-    if (target) input.mouseX = target.x;
-    else input.mouseX = world.basketX;
-  };
-}
-
-// A lazy autopilot: it notices a new target only now and then, and it
-// ambles instead of sprinting. Half the time it aims well off the ember, so
-// embers keep slipping past — but not every time, so a lazy run still banks
-// a few catches before the hull is breached.
-export function makeLazyAutopilot(world, input) {
-  let retargetAt = 0;
-  let lazyX = world.basketX;
-  return (now) => {
-    if (now >= retargetAt) {
-      retargetAt = now + 0.9;
-      const target = pickTarget(world);
-      // Half the time it chases a spot well beside the ember; the other half
-      // it aims near it, so some embers still land in the brazier.
-      const offset = world.rng.chance(0.5) ? 160 : 25;
-      const sign = world.rng.chance(0.5) ? 1 : -1;
-      lazyX = target ? target.x + sign * offset : world.basketX;
+    current = pickTarget(world, current);
+    if (!current) {
+      input.mouseX = world.basketX;
+      return;
     }
-    const diff = lazyX - world.basketX;
-    const step = 260 * (1 / 60);
-    // input.mouseX is a position, so write the stepped position.
-    input.mouseX = world.basketX + (Math.abs(diff) <= step ? diff : Math.sign(diff) * step);
+    const dx = current.x - world.basketX;
+    if (Math.abs(dx) > 260 && world.dashCooldown <= 0) world.tryDash();
+    input.mouseX = current.x;
   };
 }
 
@@ -71,11 +75,24 @@ export function installShotMode(world, input) {
   const { shot, seed } = readShotParams();
   if (shot === 'play') {
     world.startGame(seed);
-    return { mode: 'play', driver: makeSharpAutopilot(world, input), duration: 26 };
+    return { mode: 'play', driver: makeSharpAutopilot(world, input), duration: 90 };
+  }
+  if (shot === 'storm') {
+    world.startGame(seed);
+    return { mode: 'storm', driver: makeSharpAutopilot(world, input), duration: 150 };
   }
   if (shot === 'end') {
     world.startGame(seed);
-    return { mode: 'end', driver: makeLazyAutopilot(world, input), duration: 180 };
+    const sharp = makeSharpAutopilot(world, input);
+    // Bank a real score first, then park at the edge and let the hull breach.
+    const driver = (now) => {
+      if (now < 45) {
+        sharp();
+      } else {
+        input.mouseX = 80;
+      }
+    };
+    return { mode: 'end', driver, duration: 240 };
   }
   // 'start' and anything else: the title screen of a fresh seeded world.
   world.reset(seed);

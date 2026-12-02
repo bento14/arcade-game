@@ -69,6 +69,31 @@ export class SoundBank {
     this.blip(220, 110, 0.28, 'sawtooth');
   }
 
+  // A dash whooshes upward in pitch.
+  dash() {
+    this.blip(300, 1200, 0.16, 'sine');
+  }
+
+  // A cinderbomb is a low thud with a noise-like sawtooth drop.
+  bomb() {
+    this.blip(160, 40, 0.4, 'sawtooth');
+    this.blip(90, 30, 0.35, 'square', 0.02);
+  }
+
+  // Power-ups chime bright.
+  powerUp() {
+    this.blip(1046, 1046, 0.1, 'sine');
+    this.blip(1318, 1318, 0.14, 'sine', 0.09);
+  }
+
+  // FEVER ignites with a rising fanfare.
+  fever() {
+    this.blip(523, 523, 0.1, 'square');
+    this.blip(659, 659, 0.1, 'square', 0.09);
+    this.blip(784, 784, 0.1, 'square', 0.18);
+    this.blip(1046, 1568, 0.3, 'triangle', 0.27);
+  }
+
   waveStart() {
     this.blip(392, 392, 0.1, 'square');
     this.blip(523, 523, 0.1, 'square', 0.11);
